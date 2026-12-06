@@ -1,0 +1,474 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — ScholarAgent
+// ===============================================================
+//
+// 1. /users/{userId} — Private user preferences (owner-only)
+// 2. /users/{userId}/students/{studentId} — Student profile (owner full access; invited collaborators get-only via collaboratorEmails)
+// 3. /users/{userId}/students/{studentId}/scholarships/{scholarshipId} — Scholarship tracker (owner full access; invited collaborators read/create/update, no delete)
+// 4. /collaborations/{collabId} — Collaborator discovery invites (owner full access; invited collaborator read/delete)
+// 5. /scholarshipCatalog/{catalogId} — Shared zero-PII scholarship catalog (public read, auth create/update, no delete)
+// 6. /sharedLists/{shareId} — Unguessable shareable list snapshots (public get, owner list/write/delete)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasVerifiedEmail() {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isCollaboratorOnStudentDoc(studentData) {
+      return hasVerifiedEmail() &&
+        ('collaboratorEmails' in studentData) &&
+        studentData.collaboratorEmails is list &&
+        request.auth.token.email.lower() in studentData.collaboratorEmails;
+    }
+
+    function isStudentCollaborator(userId, studentId) {
+      return hasVerifiedEmail() &&
+        exists(/databases/$(database)/documents/users/$(userId)/students/$(studentId)) &&
+        isCollaboratorOnStudentDoc(
+          get(/databases/$(database)/documents/users/$(userId)/students/$(studentId)).data
+        );
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function isValidStringLen(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || isValidStringLen(data[field], minLen, maxLen);
+    }
+
+    function isValidNullableString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidStringLen(data[field], minLen, maxLen);
+    }
+
+    function isValidUrl(url) {
+      return url is string && url.matches('^https?://.*');
+    }
+
+    function isValidOptionalUrl(data, field, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() <= maxLen &&
+         (data[field].size() == 0 || isValidUrl(data[field])));
+    }
+
+    function isValidOptionalInt(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        (data[field] is int &&
+         data[field] >= minVal &&
+         data[field] <= maxVal);
+    }
+
+    function isValidNullableNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number &&
+         data[field] >= minVal &&
+         data[field] <= maxVal);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isValidTimestampOrIso(val) {
+      return val is timestamp ||
+        (val is string && val.size() >= 1 && val.size() <= 64);
+    }
+
+    function isValidOptionalTimestampOrIso(data, field) {
+      return !(field in data) || isValidTimestampOrIso(data[field]);
+    }
+
+    function isCreatedAtImmutable() {
+      return !('createdAt' in resource.data) ||
+        ('createdAt' in request.resource.data &&
+         request.resource.data.createdAt == resource.data.createdAt);
+    }
+
+    function isValidScoreValue(m, key) {
+      return !(key in m) ||
+        (m[key] is number && m[key] >= 0 && m[key] <= 100);
+    }
+
+    function isValidScoreMap(m) {
+      return m is map &&
+        m.keys().hasOnly([
+          'eligibilityFit',
+          'awardAmount',
+          'winProbability',
+          'effortScore',
+          'deadlineFit'
+        ]) &&
+        isValidScoreValue(m, 'eligibilityFit') &&
+        isValidScoreValue(m, 'awardAmount') &&
+        isValidScoreValue(m, 'winProbability') &&
+        isValidScoreValue(m, 'effortScore') &&
+        isValidScoreValue(m, 'deadlineFit');
+    }
+
+    function isValidBaseScoreMap(m) {
+      return m is map &&
+        m.keys().hasOnly([
+          'awardAmount',
+          'winProbability',
+          'effortScore',
+          'deadlineFit'
+        ]) &&
+        isValidScoreValue(m, 'awardAmount') &&
+        isValidScoreValue(m, 'winProbability') &&
+        isValidScoreValue(m, 'effortScore') &&
+        isValidScoreValue(m, 'deadlineFit');
+    }
+
+    function isValidSearchPreferences(m) {
+      return m is map &&
+        m.keys().hasOnly([
+          'minAward',
+          'excludeSweepstakes',
+          'focusLocal',
+          'maxResultsPerRun'
+        ]) &&
+        isValidNullableNumber(m, 'minAward', 0, 10000000) &&
+        isValidOptionalBool(m, 'excludeSweepstakes') &&
+        isValidOptionalBool(m, 'focusLocal') &&
+        isValidOptionalInt(m, 'maxResultsPerRun', 1, 100);
+    }
+
+    function isValidExportedDoc(doc) {
+      return doc == null || (
+        doc is map &&
+        doc.keys().hasOnly(['fileId', 'url', 'lastSyncedAt']) &&
+        isValidOptionalString(doc, 'fileId', 0, 256) &&
+        isValidOptionalUrl(doc, 'url', 2000) &&
+        isValidOptionalTimestampOrIso(doc, 'lastSyncedAt')
+      );
+    }
+
+    function isValidUserPreferences(data) {
+      return hasOnlyAllowedFields(data, [
+          'theme',
+          'defaultView',
+          'deadlineWarningDays',
+          'selectedStudentId',
+          'preferredModel',
+          'updatedAt'
+        ]) &&
+        (!('theme' in data) ||
+          (data.theme is string && data.theme in ['system', 'light', 'dark'])) &&
+        (!('defaultView' in data) ||
+          (data.defaultView is string && data.defaultView in ['table', 'board'])) &&
+        isValidOptionalInt(data, 'deadlineWarningDays', 1, 90) &&
+        isValidNullableString(data, 'selectedStudentId', 0, 128) &&
+        isValidOptionalString(data, 'preferredModel', 0, 100) &&
+        isValidOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    function isValidStudent(data) {
+      return hasOnlyAllowedFields(data, [
+          'displayName',
+          'graduationYear',
+          'educationLevel',
+          'gpaUnweighted',
+          'gpaWeighted',
+          'testScores',
+          'intendedMajors',
+          'careerInterests',
+          'targetColleges',
+          'state',
+          'cityOrCounty',
+          'citizenshipStatus',
+          'firstGeneration',
+          'financialNeed',
+          'demographicsAndBackground',
+          'activitiesAndLeadership',
+          'honorsAndAwards',
+          'communityServiceSummary',
+          'existingEssayThemes',
+          'weights',
+          'searchPreferences',
+          'exportedDoc',
+          'shareId',
+          'collaboratorEmails',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['displayName']) &&
+        isValidStringLen(data.displayName, 1, 120) &&
+        isValidOptionalInt(data, 'graduationYear', 2020, 2045) &&
+        isValidOptionalString(data, 'educationLevel', 0, 80) &&
+        isValidNullableNumber(data, 'gpaUnweighted', 0, 5) &&
+        isValidNullableNumber(data, 'gpaWeighted', 0, 6) &&
+        isValidOptionalString(data, 'testScores', 0, 300) &&
+        isValidOptionalList(data, 'intendedMajors', 20) &&
+        isValidOptionalString(data, 'careerInterests', 0, 500) &&
+        isValidOptionalList(data, 'targetColleges', 30) &&
+        isValidOptionalString(data, 'state', 0, 80) &&
+        isValidOptionalString(data, 'cityOrCounty', 0, 120) &&
+        isValidOptionalString(data, 'citizenshipStatus', 0, 100) &&
+        isValidOptionalBool(data, 'firstGeneration') &&
+        isValidOptionalString(data, 'financialNeed', 0, 80) &&
+        isValidOptionalList(data, 'demographicsAndBackground', 30) &&
+        isValidOptionalList(data, 'activitiesAndLeadership', 40) &&
+        isValidOptionalList(data, 'honorsAndAwards', 40) &&
+        isValidOptionalString(data, 'communityServiceSummary', 0, 1500) &&
+        isValidOptionalList(data, 'existingEssayThemes', 20) &&
+        (!('weights' in data) || isValidScoreMap(data.weights)) &&
+        (!('searchPreferences' in data) || isValidSearchPreferences(data.searchPreferences)) &&
+        (!('exportedDoc' in data) || isValidExportedDoc(data.exportedDoc)) &&
+        isValidNullableString(data, 'shareId', 0, 80) &&
+        isValidOptionalList(data, 'collaboratorEmails', 20) &&
+        isValidOptionalTimestampOrIso(data, 'createdAt') &&
+        isValidOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    function isValidScholarship(data) {
+      return hasOnlyAllowedFields(data, [
+          'title',
+          'provider',
+          'url',
+          'sourceUrls',
+          'awardAmountMin',
+          'awardAmountMax',
+          'awardDisplay',
+          'isRenewable',
+          'deadline',
+          'subScores',
+          'matchSummary',
+          'matchedCriteria',
+          'verifyCriteria',
+          'reusableEssayHint',
+          'groundingQueries',
+          'groundingSources',
+          'searchEntryPointHtml',
+          'status',
+          'checklist',
+          'notes',
+          'catalogId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['title']) &&
+        isValidStringLen(data.title, 1, 250) &&
+        isValidOptionalString(data, 'provider', 0, 200) &&
+        isValidOptionalUrl(data, 'url', 2000) &&
+        isValidOptionalList(data, 'sourceUrls', 20) &&
+        isValidNullableNumber(data, 'awardAmountMin', 0, 10000000) &&
+        isValidNullableNumber(data, 'awardAmountMax', 0, 10000000) &&
+        isValidOptionalString(data, 'awardDisplay', 0, 120) &&
+        isValidOptionalBool(data, 'isRenewable') &&
+        isValidOptionalString(data, 'deadline', 0, 64) &&
+        (!('subScores' in data) || isValidScoreMap(data.subScores)) &&
+        isValidOptionalString(data, 'matchSummary', 0, 2000) &&
+        isValidOptionalList(data, 'matchedCriteria', 25) &&
+        isValidOptionalList(data, 'verifyCriteria', 25) &&
+        isValidNullableString(data, 'reusableEssayHint', 0, 600) &&
+        isValidOptionalList(data, 'groundingQueries', 20) &&
+        isValidOptionalList(data, 'groundingSources', 30) &&
+        isValidNullableString(data, 'searchEntryPointHtml', 0, 20000) &&
+        (!('status' in data) ||
+          (data.status is string &&
+           data.status in ['saved', 'in_progress', 'submitted', 'won', 'declined', 'archived'])) &&
+        isValidOptionalList(data, 'checklist', 60) &&
+        isValidOptionalString(data, 'notes', 0, 10000) &&
+        isValidOptionalString(data, 'catalogId', 0, 140) &&
+        isValidOptionalTimestampOrIso(data, 'createdAt') &&
+        isValidOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    function isValidCatalogScholarship(data) {
+      return hasOnlyAllowedFields(data, [
+          'title',
+          'provider',
+          'url',
+          'sourceUrls',
+          'awardAmountMin',
+          'awardAmountMax',
+          'awardDisplay',
+          'isRenewable',
+          'deadline',
+          'educationLevels',
+          'states',
+          'majors',
+          'tags',
+          'summary',
+          'verifyCriteria',
+          'baseScores',
+          'defaultChecklist',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['title']) &&
+        isValidStringLen(data.title, 1, 250) &&
+        isValidOptionalString(data, 'provider', 0, 200) &&
+        isValidOptionalUrl(data, 'url', 2000) &&
+        isValidOptionalList(data, 'sourceUrls', 20) &&
+        isValidNullableNumber(data, 'awardAmountMin', 0, 10000000) &&
+        isValidNullableNumber(data, 'awardAmountMax', 0, 10000000) &&
+        isValidOptionalString(data, 'awardDisplay', 0, 120) &&
+        isValidOptionalBool(data, 'isRenewable') &&
+        isValidOptionalString(data, 'deadline', 0, 64) &&
+        isValidOptionalList(data, 'educationLevels', 15) &&
+        isValidOptionalList(data, 'states', 60) &&
+        isValidOptionalList(data, 'majors', 30) &&
+        isValidOptionalList(data, 'tags', 50) &&
+        isValidOptionalString(data, 'summary', 0, 2000) &&
+        isValidOptionalList(data, 'verifyCriteria', 25) &&
+        (!('baseScores' in data) || isValidBaseScoreMap(data.baseScores)) &&
+        isValidOptionalList(data, 'defaultChecklist', 40) &&
+        isValidOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    function isValidSharedList(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerUid',
+          'studentName',
+          'educationLevel',
+          'graduationYear',
+          'weights',
+          'items',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerUid', 'studentName']) &&
+        isValidStringLen(data.ownerUid, 1, 128) &&
+        isValidStringLen(data.studentName, 1, 120) &&
+        isValidOptionalString(data, 'educationLevel', 0, 80) &&
+        isValidOptionalInt(data, 'graduationYear', 2020, 2045) &&
+        (!('weights' in data) || isValidScoreMap(data.weights)) &&
+        isValidOptionalList(data, 'items', 150) &&
+        isValidOptionalTimestampOrIso(data, 'updatedAt');
+    }
+
+    function isValidCollaboration(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerUid',
+          'ownerEmail',
+          'studentId',
+          'studentName',
+          'graduationYear',
+          'collaboratorEmail',
+          'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerUid', 'studentId', 'studentName', 'collaboratorEmail']) &&
+        isValidStringLen(data.ownerUid, 1, 128) &&
+        isValidOptionalString(data, 'ownerEmail', 0, 200) &&
+        (!('ownerEmail' in data) ||
+         data.ownerEmail == '' ||
+         (hasVerifiedEmail() && data.ownerEmail.lower() == request.auth.token.email.lower())) &&
+        isValidStringLen(data.studentId, 1, 128) &&
+        data.studentId.matches('^[^/\\s]{1,128}$') &&
+        isValidStringLen(data.studentName, 1, 120) &&
+        isValidOptionalInt(data, 'graduationYear', 2020, 2045) &&
+        isValidStringLen(data.collaboratorEmail, 3, 200) &&
+        data.collaboratorEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+        data.collaboratorEmail == data.collaboratorEmail.lower() &&
+        isValidOptionalTimestampOrIso(data, 'createdAt');
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserPreferences(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserPreferences(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      match /students/{studentId} {
+        allow get: if isOwner(userId) ||
+          (resource != null && isCollaboratorOnStudentDoc(resource.data));
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidStudent(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidStudent(request.resource.data) &&
+          isCreatedAtImmutable();
+        allow delete: if isOwner(userId);
+
+        match /scholarships/{scholarshipId} {
+          allow read: if isOwner(userId) || isStudentCollaborator(userId, studentId);
+          allow create: if (isOwner(userId) || isStudentCollaborator(userId, studentId)) &&
+            isValidScholarship(request.resource.data);
+          allow update: if (isOwner(userId) || isStudentCollaborator(userId, studentId)) &&
+            isValidScholarship(request.resource.data) &&
+            isCreatedAtImmutable();
+          allow delete: if isOwner(userId);
+        }
+      }
+    }
+
+    match /collaborations/{collabId} {
+      allow read: if isAuthenticated() &&
+        (resource.data.ownerUid == request.auth.uid ||
+         (hasVerifiedEmail() &&
+          resource.data.collaboratorEmail == request.auth.token.email.lower()));
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        isValidCollaboration(request.resource.data);
+      allow update: if isAuthenticated() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.studentId == resource.data.studentId &&
+        request.resource.data.collaboratorEmail == resource.data.collaboratorEmail &&
+        isValidCollaboration(request.resource.data);
+      allow delete: if isAuthenticated() &&
+        (resource.data.ownerUid == request.auth.uid ||
+         (hasVerifiedEmail() &&
+          resource.data.collaboratorEmail == request.auth.token.email.lower()));
+    }
+
+    match /scholarshipCatalog/{catalogId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && isValidCatalogScholarship(request.resource.data);
+      allow update: if isAuthenticated() && isValidCatalogScholarship(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /sharedLists/{shareId} {
+      allow get: if true;
+      allow list: if isAuthenticated() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        isValidSharedList(request.resource.data);
+      allow update: if isAuthenticated() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        isValidSharedList(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
