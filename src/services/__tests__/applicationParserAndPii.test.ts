@@ -3,7 +3,20 @@ import JSZip from 'jszip';
 import {
   applyParsedApplicationToProfile,
   createBlankStudentProfile,
+  isStudentProfileSparse,
 } from '../rankingEngine';
+import {
+  extractReadableTextFromHtml,
+  normalizeEducationLevel,
+  normalizeFinancialNeed,
+  resolveInlineMimeType,
+  sanitizeGpaValue,
+} from '../applicationParserAgent';
+import {
+  getFirstIncompleteWizardStep,
+  hasCommaToken,
+  toggleCommaToken,
+} from '../../components/StudentInterviewWizard';
 import { scrubProfileStrings, scrubSensitivePII } from '../../utils/piiScrubber';
 import { extractTextFromDocx, extractTextFromWordXml } from '../../utils/docxExtractor';
 import type { ParsedApplicationPreview } from '../../types/scholarship';
@@ -92,5 +105,122 @@ describe('PII scrubbing, DOCX extraction, and profile merge', () => {
     expect(replaced.state).toBe('California');
     expect(replaced.gpaUnweighted).toBe(3.92);
     expect(replaced.intendedMajors).toEqual(['Computer Science']);
+  });
+
+  it('scrubs Common App CAIDs, resolves PDF octet-stream MIME types, extracts HTML text, and normalizes select fields', () => {
+    const cleaned = scrubSensitivePII(
+      'Common App Preview CAID: 38492018 Student Maya Lin GPA 3.94 SAT 1510',
+    );
+    expect(cleaned).toContain('[REDACTED-CAID]');
+    expect(cleaned).not.toContain('38492018');
+    expect(cleaned).toContain('3.94');
+    expect(cleaned).toContain('1510');
+
+    expect(
+      resolveInlineMimeType({
+        name: 'CommonAppPreview.pdf',
+        type: 'application/octet-stream',
+      }),
+    ).toBe('application/pdf');
+    expect(resolveInlineMimeType({ name: 'transcript.PDF', type: '' })).toBe(
+      'application/pdf',
+    );
+    expect(resolveInlineMimeType({ name: 'screen.png', type: '' })).toBe(
+      'image/png',
+    );
+    expect(resolveInlineMimeType({ name: 'resume.docx', type: '' })).toBeNull();
+
+    const html = `
+      <html>
+        <head><style>.hidden{display:none}</style><script>alert('x')</script></head>
+        <body><h1>Common App</h1><p>Unweighted GPA: 3.96 &amp; Honors</p></body>
+      </html>`;
+    const extractedHtml = extractReadableTextFromHtml(html);
+    expect(extractedHtml).toContain('Common App');
+    expect(extractedHtml).toContain('Unweighted GPA: 3.96 & Honors');
+    expect(extractedHtml).not.toContain('alert');
+    expect(extractedHtml).not.toContain('display:none');
+
+    expect(normalizeEducationLevel('11th Grade / Junior')).toBe(
+      'High School Junior',
+    );
+    expect(normalizeEducationLevel('Transfer Student')).toBe('Transfer Student');
+    expect(normalizeFinancialNeed('Common App Fee Waiver Eligible')).toBe(
+      'High Financial Need / Pell Eligible',
+    );
+    expect(normalizeFinancialNeed('Merit only')).toBe(
+      'Merit-Focused (No Need Requirement)',
+    );
+
+    const blank = createBlankStudentProfile('stu_sparse', 'Sam');
+    expect(isStudentProfileSparse(blank)).toBe(true);
+    const updatedBlank = applyParsedApplicationToProfile(
+      blank,
+      {
+        educationLevel: 'High School Junior',
+        financialNeed: 'High Financial Need / Pell Eligible',
+        intendedMajors: ['Biology'],
+        targetColleges: [],
+        demographicsAndBackground: [],
+        activitiesAndLeadership: [],
+        honorsAndAwards: [],
+        existingEssayThemes: [],
+        extractionNotes: [],
+      },
+      'fill_empty',
+    );
+    expect(updatedBlank.educationLevel).toBe('High School Junior');
+    expect(updatedBlank.financialNeed).toBe(
+      'High Financial Need / Pell Eligible',
+    );
+    expect(isStudentProfileSparse(updatedBlank)).toBe(false);
+  });
+
+  it('guards 100-point transcript GPAs and computes smart gap-skipping wizard steps', () => {
+    const notes: string[] = [];
+    expect(sanitizeGpaValue(95.4, 5, 'unweighted GPA', notes)).toBeNull();
+    expect(notes.length).toBe(1);
+    expect(notes[0]).toContain('95.4');
+    expect(sanitizeGpaValue(3.875, 5, 'unweighted GPA', notes)).toBe(3.875);
+
+    const sparse = createBlankStudentProfile('stu_wiz', 'Jordan');
+    // Starts at Step 0 (Optional Upload) when sparse and not skipped
+    expect(getFirstIncompleteWizardStep(sparse, false)).toBe(0);
+    // Skipping upload starts at Step 1 (Location)
+    expect(getFirstIncompleteWizardStep(sparse, true)).toBe(1);
+
+    // After uploading a High School Transcript (fills State + GPA, but not Majors or Activities),
+    // wizard skips Step 0 (Upload) and Step 1 (Location) and jumps right to Step 2 (Academics & Major)
+    const afterTranscript = {
+      ...sparse,
+      state: 'Texas',
+      gpaUnweighted: 3.9,
+    };
+    expect(getFirstIncompleteWizardStep(afterTranscript, true)).toBe(2);
+
+    // Once Majors are also filled, jumps directly to Step 3 (Activities)
+    const afterMajors = {
+      ...afterTranscript,
+      intendedMajors: ['Engineering'],
+    };
+    expect(getFirstIncompleteWizardStep(afterMajors, true)).toBe(3);
+
+    // AP Courses and Honors Classes rigor chips can be toggled ON and OFF cleanly
+    let scores = 'SAT 1420';
+    scores = toggleCommaToken(scores, 'AP Courses');
+    expect(scores).toBe('SAT 1420, AP Courses');
+    expect(hasCommaToken(scores, 'AP Courses')).toBe(true);
+
+    scores = toggleCommaToken(scores, 'Honors Classes');
+    expect(scores).toBe('SAT 1420, AP Courses, Honors Classes');
+    expect(hasCommaToken(scores, 'Honors Classes')).toBe(true);
+
+    scores = toggleCommaToken(scores, 'AP Courses');
+    expect(scores).toBe('SAT 1420, Honors Classes');
+    expect(hasCommaToken(scores, 'AP Courses')).toBe(false);
+
+    scores = toggleCommaToken(scores, 'Honors Classes');
+    expect(scores).toBe('SAT 1420');
+    expect(hasCommaToken(scores, 'Honors Classes')).toBe(false);
   });
 });

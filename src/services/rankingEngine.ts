@@ -28,6 +28,18 @@ export const DEFAULT_SEARCH_PREFERENCES: SearchPreferences = {
   maxResultsPerRun: 8,
 };
 
+export const DEFAULT_FINANCIAL_NEED = 'Moderate / FAFSA Eligible';
+
+export function isStudentProfileSparse(student: StudentProfile): boolean {
+  return (
+    !student.state.trim() &&
+    student.intendedMajors.length === 0 &&
+    student.gpaUnweighted === null &&
+    student.gpaWeighted === null &&
+    student.activitiesAndLeadership.length === 0
+  );
+}
+
 export function createBlankStudentProfile(
   id: string,
   displayName = 'New Student',
@@ -48,7 +60,7 @@ export function createBlankStudentProfile(
     cityOrCounty: '',
     citizenshipStatus: 'US Citizen / Permanent Resident',
     firstGeneration: false,
-    financialNeed: 'Moderate / FAFSA Eligible',
+    financialNeed: DEFAULT_FINANCIAL_NEED,
     demographicsAndBackground: [],
     activitiesAndLeadership: [],
     honorsAndAwards: [],
@@ -410,6 +422,21 @@ export function applyParsedApplicationToProfile(
   const isDefaultName =
     !profile.displayName.trim() ||
     profile.displayName.trim().toLowerCase() === 'new student';
+  const profileIsSparse = isStudentProfileSparse(profile);
+
+  const nextEducationLevel =
+    parsed.educationLevel?.trim() &&
+    (mode === 'overwrite' || profileIsSparse || !profile.educationLevel.trim())
+      ? parsed.educationLevel.trim()
+      : profile.educationLevel;
+
+  const nextFinancialNeed =
+    parsed.financialNeed?.trim() &&
+    (mode === 'overwrite' ||
+      !profile.financialNeed.trim() ||
+      profile.financialNeed === DEFAULT_FINANCIAL_NEED)
+      ? parsed.financialNeed.trim()
+      : profile.financialNeed;
 
   return {
     ...profile,
@@ -428,7 +455,7 @@ export function applyParsedApplicationToProfile(
             parsed.graduationYear <= 2045
           ? parsed.graduationYear
           : profile.graduationYear,
-    educationLevel: pickString(profile.educationLevel, parsed.educationLevel),
+    educationLevel: nextEducationLevel,
     gpaUnweighted: pickNumber(profile.gpaUnweighted, parsed.gpaUnweighted),
     gpaWeighted: pickNumber(profile.gpaWeighted, parsed.gpaWeighted),
     testScores: pickString(profile.testScores, parsed.testScores),
@@ -455,7 +482,7 @@ export function applyParsedApplicationToProfile(
           ? parsed.firstGeneration
           : profile.firstGeneration || parsed.firstGeneration
         : profile.firstGeneration,
-    financialNeed: pickString(profile.financialNeed, parsed.financialNeed),
+    financialNeed: nextFinancialNeed,
     demographicsAndBackground: mergeStringArrays(
       profile.demographicsAndBackground,
       parsed.demographicsAndBackground,

@@ -19,7 +19,35 @@ const mocks = vi.hoisted(() => ({
   inviteCollaborator: vi.fn().mockResolvedValue(undefined),
   removeCollaborator: vi.fn().mockResolvedValue(undefined),
   signInWithGoogle: vi.fn().mockResolvedValue({ uid: 'u1' }),
+  parseCollegeApplication: vi.fn().mockResolvedValue({
+    displayName: 'Maya Lin',
+    graduationYear: 2027,
+    educationLevel: 'High School Senior',
+    gpaUnweighted: 3.92,
+    gpaWeighted: 4.35,
+    testScores: 'SAT 1480',
+    intendedMajors: ['Computer Science'],
+    targetColleges: ['UT Austin'],
+    state: 'Texas',
+    cityOrCounty: 'Austin',
+    firstGeneration: true,
+    financialNeed: 'High Financial Need / Pell Eligible',
+    demographicsAndBackground: ['Women in STEM'],
+    activitiesAndLeadership: ['Robotics Captain'],
+    honorsAndAwards: ['AP Scholar'],
+    existingEssayThemes: ['Mentoring middle-schoolers in robotics'],
+    extractionNotes: [],
+  }),
 }));
+
+vi.mock('../../services/applicationParserAgent', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../services/applicationParserAgent')>();
+  return {
+    ...actual,
+    parseCollegeApplication: mocks.parseCollegeApplication,
+  };
+});
 
 vi.mock('../../services/authService', () => ({
   AuthSetupError: class extends Error {},
@@ -303,5 +331,175 @@ describe('App UI flows', () => {
       expect(mocks.inviteCollaborator).toHaveBeenCalledTimes(1);
     });
     expect(mocks.inviteCollaborator.mock.calls[0][3]).toBe('student@gmail.com');
+  });
+
+  it('shows Common App export guide, auto-extracts dropped PDF, and returns to search on save', async () => {
+    render(<App />);
+    act(() => {
+      mocks.authCallback?.({
+        uid: 'u1',
+        email: 'parent@example.com',
+        displayName: 'Maya Parent',
+      } as User);
+    });
+
+    await screen.findByText('Austin STEM Scholars');
+
+    // Sparse blank student profile surfaces quick import CTA directly on the main tab
+    fireEvent.click(
+      screen.getByRole('button', { name: /import common app pdf/i }),
+    );
+
+    expect(
+      await screen.findByText(/can scholaragent connect directly to common app/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/how to download your common app preview pdf/i).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Selecting a Common App PDF triggers automatic extraction without a second button click
+    const fileInput = document.getElementById(
+      'college-app-file-input',
+    ) as HTMLInputElement;
+    const pdfFile = new File(['%PDF-1.4 mock'], 'CommonAppPreview.pdf', {
+      type: 'application/pdf',
+    });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+    expect(
+      await screen.findByText(/extracted profile preview/i),
+    ).toBeInTheDocument();
+    expect(mocks.parseCollegeApplication).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /save to profile & search scholarships/i,
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(mocks.saveStudentProfile).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.saveStudentProfile.mock.calls[0][1].state).toBe('Texas');
+    expect(mocks.saveStudentProfile.mock.calls[0][1].intendedMajors).toEqual([
+      'Computer Science',
+    ]);
+    // Returned to main scholarships view automatically
+    expect(
+      await screen.findByText(/scholarship discovery & shared database/i),
+    ).toBeInTheDocument();
+  });
+
+  it('guides a user from Optional Upload through the 2-Minute Student Interview and saves answers', async () => {
+    render(<App />);
+    act(() => {
+      mocks.authCallback?.({
+        uid: 'u1',
+        email: 'parent@example.com',
+        displayName: 'Maya Parent',
+      } as User);
+    });
+
+    await screen.findByText('Austin STEM Scholars');
+
+    // Launch the 2-Minute Student Interview from the main dashboard banner
+    fireEvent.click(
+      screen.getByRole('button', { name: /start 2-min student interview/i }),
+    );
+
+    // Starts on Step 1 of 6: Optional Upload with Common App directions right beneath the upload button
+    expect(
+      await screen.findByText(/step 1 of 6: optional: upload a file first/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/how to download your common app preview pdf/i).length,
+    ).toBeGreaterThanOrEqual(2);
+
+    // Skip optional upload to enter Q&A Step 2 (Location)
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /skip upload — start 2-minute q&a/i,
+      }),
+    );
+    expect(
+      await screen.findByText(/step 2 of 6: where & when are you studying/i),
+    ).toBeInTheDocument();
+
+    const stateInput = document.getElementById('wiz-state') as HTMLInputElement;
+    fireEvent.change(stateInput, { target: { value: 'Texas' } });
+    fireEvent.click(screen.getByRole('button', { name: /next step/i }));
+
+    // Step 3: Academics & Future Major
+    expect(
+      await screen.findByText(/step 3 of 6: academics & future major/i),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /3\.8 – 4\.0/i }));
+
+    // Verify AP Courses and Honors Classes chips can be selected AND unselected
+    const apChip = screen.getByRole('button', { name: /ap courses/i });
+    const honorsChip = screen.getByRole('button', { name: /honors classes/i });
+    fireEvent.click(apChip);
+    fireEvent.click(honorsChip);
+    expect(apChip).toHaveAttribute('aria-pressed', 'true');
+    expect(honorsChip).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(apChip);
+    fireEvent.click(honorsChip);
+    expect(apChip).toHaveAttribute('aria-pressed', 'false');
+    expect(honorsChip).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /computer science & tech/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /next step/i }));
+
+    // Step 4: Activities
+    expect(
+      await screen.findByText(/step 4 of 6: activities, service & honors/i),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: /robotics \/ coding \/ stem club/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /next step/i }));
+
+    // Step 5: Eligibility Boosters
+    expect(
+      await screen.findByText(/step 5 of 6: scholarship eligibility boosters/i),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /women in stem/i }));
+    fireEvent.click(screen.getByRole('button', { name: /next step/i }));
+
+    // Step 6: Essay Story Hooks & Finish
+    expect(
+      await screen.findByText(/step 6 of 6: essay story hooks & priorities/i),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /leadership or mentoring younger students/i,
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /finish interview & search scholarships/i,
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(mocks.saveStudentProfile).toHaveBeenCalledTimes(1);
+    });
+    const saved = mocks.saveStudentProfile.mock.calls[0][1] as StudentProfile;
+    expect(saved.state).toBe('Texas');
+    expect(saved.gpaUnweighted).toBe(3.9);
+    expect(saved.intendedMajors).toContain('Computer Science & Tech');
+    expect(saved.activitiesAndLeadership).toContain(
+      'Robotics / Coding / STEM Club',
+    );
+    expect(saved.demographicsAndBackground).toContain('Women in STEM');
+    expect(saved.existingEssayThemes).toContain(
+      'Leadership or mentoring younger students',
+    );
+
+    expect(
+      await screen.findByText(/scholarship discovery & shared database/i),
+    ).toBeInTheDocument();
   });
 });

@@ -2,6 +2,8 @@ import { useRef, useState } from 'react';
 import {
   CheckCircle2,
   FileText,
+  MessageSquareText,
+  Search,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -12,18 +14,22 @@ import type {
   ParsedApplicationPreview,
   ProfileMergeMode,
 } from '../types/scholarship';
+import { CommonAppGuide } from './CommonAppGuide';
 
 interface ApplicationUploadCardProps {
   preferredModel: string;
+  isProfileSparse?: boolean;
   onApplyPreview: (
     preview: ParsedApplicationPreview,
     mode: ProfileMergeMode,
+    options?: { goToSearch?: boolean; startInterview?: boolean },
   ) => void;
   onSetupError?: (message: string) => void;
 }
 
 export function ApplicationUploadCard({
   preferredModel,
+  isProfileSparse = false,
   onApplyPreview,
   onSetupError,
 }: ApplicationUploadCardProps) {
@@ -38,24 +44,14 @@ export function ApplicationUploadCard({
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<ParsedApplicationPreview | null>(null);
 
-  const addFiles = (incoming: FileList | File[]) => {
-    const arr = Array.from(incoming);
-    setFiles((prev) => {
-      const map = new Map(prev.map((f) => [`${f.name}-${f.size}`, f]));
-      arr.forEach((f) => map.set(`${f.name}-${f.size}`, f));
-      return Array.from(map.values());
-    });
-    setError(null);
-  };
-
-  const handleScrape = async () => {
+  const runScrape = async (targetFiles: File[], targetText: string) => {
     setError(null);
     setIsParsing(true);
     setProgressPercent(10);
-    setProgressText('Starting college application scraper...');
+    setProgressText('Starting college application extractor...');
     try {
       const result = await parseCollegeApplication(
-        { files, pastedText, preferredModel },
+        { files: targetFiles, pastedText: targetText, preferredModel },
         (status, percent) => {
           setProgressText(status);
           setProgressPercent(percent);
@@ -76,9 +72,28 @@ export function ApplicationUploadCard({
     }
   };
 
-  const handleApply = (mode: ProfileMergeMode) => {
+  const addFiles = (incoming: FileList | File[]) => {
+    const arr = Array.from(incoming);
+    if (arr.length === 0) return;
+
+    const map = new Map(files.map((f) => [`${f.name}-${f.size}`, f]));
+    arr.forEach((f) => map.set(`${f.name}-${f.size}`, f));
+    const nextFiles = Array.from(map.values());
+
+    setFiles(nextFiles);
+    setError(null);
+
+    if (!isParsing) {
+      void runScrape(nextFiles, pastedText);
+    }
+  };
+
+  const handleApply = (
+    mode: ProfileMergeMode,
+    options?: { goToSearch?: boolean; startInterview?: boolean },
+  ) => {
     if (!preview) return;
-    onApplyPreview(preview, mode);
+    onApplyPreview(preview, mode, options);
     setPreview(null);
     setFiles([]);
     setPastedText('');
@@ -90,17 +105,17 @@ export function ApplicationUploadCard({
         <div>
           <h2 id="upload-app-heading" className="card-title">
             <Upload size={20} color="var(--brand)" aria-hidden="true" />
-            Quick-Fill from College Application
+            Quick-Fill from College Application (Common App, Coalition &amp; Resume)
           </h2>
           <p className="muted small" style={{ margin: '0.25rem 0 0' }}>
-            Upload a Common App Preview PDF, Coalition App PDF, resume/brag
-            sheet (`.docx`/`.txt`), or portal screenshots—AI will scrape your
-            profile &amp; reusable essays automatically.
+            Drop your Common App Preview PDF, Coalition App PDF, resume/brag
+            sheet (`.docx`/`.txt`), saved webpage (`.html`), or portal
+            screenshots—extraction starts automatically.
           </p>
         </div>
         <span className="privacy-badge">
           <ShieldCheck size={15} aria-hidden="true" />
-          Processed in-memory · Raw files never stored · SSNs/phones scrubbed
+          In-memory only · Raw files never stored · SSNs &amp; CAID scrubbed
         </span>
       </div>
 
@@ -124,7 +139,7 @@ export function ApplicationUploadCard({
           id="college-app-file-input"
           type="file"
           multiple
-          accept=".pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp"
+          accept=".pdf,.docx,.txt,.md,.html,.htm,image/png,image/jpeg,image/webp"
           className="visually-hidden"
           onChange={(e) => {
             if (e.target.files?.length) {
@@ -134,8 +149,8 @@ export function ApplicationUploadCard({
           }}
         />
         <p style={{ margin: '0 0 0.75rem', fontWeight: 600 }}>
-          Drag &amp; drop college application files here (PDF, PNG/JPG, DOCX,
-          TXT up to 20 MB)
+          Drag &amp; drop your Common App PDF or resume here (PDF, PNG/JPG,
+          DOCX, HTML, TXT up to 20 MB) — extracts automatically
         </p>
         <div
           style={{
@@ -152,7 +167,7 @@ export function ApplicationUploadCard({
             disabled={isParsing}
           >
             <FileText size={16} aria-hidden="true" />
-            Choose Files
+            Choose Common App PDF / Files
           </button>
           <button
             type="button"
@@ -160,10 +175,14 @@ export function ApplicationUploadCard({
             onClick={() => setShowPasteBox((v) => !v)}
             disabled={isParsing}
           >
-            {showPasteBox ? 'Hide Paste Text' : 'Or Paste Application / Essay Text'}
+            {showPasteBox
+              ? 'Hide Paste Text'
+              : 'Or Paste Application / Essay Text'}
           </button>
         </div>
       </div>
+
+      <CommonAppGuide defaultOpen={Boolean(isProfileSparse)} />
 
       {files.length > 0 && (
         <div className="chip-list" style={{ marginTop: '0.85rem' }}>
@@ -205,18 +224,19 @@ export function ApplicationUploadCard({
         </div>
       )}
 
-      {(files.length > 0 || pastedText.trim().length > 0) && (
+      {!isParsing && (files.length > 0 || pastedText.trim().length > 0) && (
         <div style={{ marginTop: '0.9rem' }}>
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => void handleScrape()}
-            disabled={isParsing}
+            onClick={() => void runScrape(files, pastedText)}
           >
             <Sparkles size={16} aria-hidden="true" />
-            {isParsing
-              ? 'Scraping Application...'
-              : 'Scrape Application & Build Profile Preview'}
+            {preview
+              ? 'Re-Extract Profile'
+              : pastedText.trim() && files.length === 0
+                ? 'Extract from Pasted Text'
+                : 'Scrape Application & Build Profile Preview'}
           </button>
         </div>
       )}
@@ -240,7 +260,11 @@ export function ApplicationUploadCard({
       </div>
 
       {error && (
-        <div className="banner banner-error" role="alert" style={{ marginTop: '0.9rem' }}>
+        <div
+          className="banner banner-error"
+          role="alert"
+          style={{ marginTop: '0.9rem' }}
+        >
           <span>{error}</span>
         </div>
       )}
@@ -256,33 +280,61 @@ export function ApplicationUploadCard({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <CheckCircle2 size={18} color="var(--brand)" aria-hidden="true" />
-            <strong>Extracted Profile Preview — Review Before Applying</strong>
+            <strong>Extracted Profile Preview — Review Before Saving</strong>
           </div>
 
           <div className="form-grid small" style={{ marginTop: '0.5rem' }}>
             <div>
-              <strong>Student:</strong> {preview.displayName || 'Not detected'} (
-              {preview.educationLevel || 'Level N/A'}, Class of{' '}
+              <strong>Student:</strong> {preview.displayName || 'Not detected'}{' '}
+              ({preview.educationLevel || 'Level N/A'}, Class of{' '}
               {preview.graduationYear || 'N/A'})
             </div>
             <div>
-              <strong>GPA / Tests:</strong> UW {preview.gpaUnweighted ?? 'N/A'} / W{' '}
-              {preview.gpaWeighted ?? 'N/A'} · {preview.testScores || 'No scores'}
+              <strong>GPA / Tests:</strong> UW {preview.gpaUnweighted ?? 'N/A'}{' '}
+              / W {preview.gpaWeighted ?? 'N/A'} ·{' '}
+              {preview.testScores || 'No scores'}
             </div>
             <div>
               <strong>Location:</strong>{' '}
-              {[preview.cityOrCounty, preview.state].filter(Boolean).join(', ') ||
-                'Not detected'}
+              {[preview.cityOrCounty, preview.state]
+                .filter(Boolean)
+                .join(', ') || 'Not detected'}
             </div>
             <div>
               <strong>Majors:</strong>{' '}
               {preview.intendedMajors.join(', ') || 'None detected'}
             </div>
+            {(preview.firstGeneration || preview.financialNeed) && (
+              <div>
+                <strong>Eligibility Signals:</strong>{' '}
+                {[
+                  preview.firstGeneration ? 'First-Generation' : null,
+                  preview.financialNeed || null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            )}
+            {preview.targetColleges.length > 0 && (
+              <div>
+                <strong>Target Colleges:</strong>{' '}
+                {preview.targetColleges.slice(0, 5).join(', ')}
+              </div>
+            )}
           </div>
+
+          {preview.honorsAndAwards.length > 0 && (
+            <div className="small">
+              <strong>Honors ({preview.honorsAndAwards.length}):</strong>{' '}
+              {preview.honorsAndAwards.slice(0, 5).join(' · ')}
+            </div>
+          )}
 
           {preview.activitiesAndLeadership.length > 0 && (
             <div className="small">
-              <strong>Activities ({preview.activitiesAndLeadership.length}):</strong>{' '}
+              <strong>
+                Activities ({preview.activitiesAndLeadership.length}):
+              </strong>{' '}
               {preview.activitiesAndLeadership.slice(0, 6).join(' · ')}
             </div>
           )}
@@ -308,16 +360,32 @@ export function ApplicationUploadCard({
             <button
               type="button"
               className="btn btn-primary btn-sm"
+              onClick={() => handleApply('fill_empty', { goToSearch: true })}
+            >
+              <Search size={14} aria-hidden="true" />
+              Save to Profile &amp; Search Scholarships
+            </button>
+            <button
+              type="button"
+              className="btn btn-accent btn-sm"
+              onClick={() => handleApply('fill_empty', { startInterview: true })}
+            >
+              <MessageSquareText size={14} aria-hidden="true" />
+              Save &amp; Finish Missing Questions (2-Min Interview)
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
               onClick={() => handleApply('fill_empty')}
             >
-              Fill Blank Fields &amp; Merge Lists (Recommended)
+              Save to Profile (Keep Editing)
             </button>
             <button
               type="button"
               className="btn btn-sm"
               onClick={() => handleApply('overwrite')}
             >
-              Replace Existing Profile Fields
+              Replace All Existing Fields
             </button>
             <button
               type="button"

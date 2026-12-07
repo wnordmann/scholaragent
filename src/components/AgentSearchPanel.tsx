@@ -3,9 +3,11 @@ import {
   Database,
   ExternalLink,
   Globe,
+  MessageSquareText,
   PlusCircle,
   Search,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import { FIREBASE_PROJECT_ID } from '../lib/firebase';
 import type { GroundingSource } from '../types/scholarship';
@@ -26,6 +28,8 @@ interface AgentSearchPanelProps {
   onRunDiscovery: (customFocus?: string) => Promise<void>;
   onResearchSingle: (urlOrName: string) => Promise<void>;
   onOpenSetupGuide: () => void;
+  onOpenUploadProfile?: () => void;
+  onStartInterview?: () => void;
 }
 
 export function AgentSearchPanel({
@@ -43,6 +47,8 @@ export function AgentSearchPanel({
   onRunDiscovery,
   onResearchSingle,
   onOpenSetupGuide,
+  onOpenUploadProfile,
+  onStartInterview,
 }: AgentSearchPanelProps) {
   const [customFocus, setCustomFocus] = useState('');
   const [singleQuery, setSingleQuery] = useState('');
@@ -89,6 +95,28 @@ export function AgentSearchPanel({
             <Database size={13} aria-hidden="true" />
             {catalogCount} saved in database
           </span>
+          {onStartInterview && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isSearching}
+              onClick={onStartInterview}
+            >
+              <MessageSquareText size={15} aria-hidden="true" />
+              2-Min Interview
+            </button>
+          )}
+          {onOpenUploadProfile && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isSearching}
+              onClick={onOpenUploadProfile}
+            >
+              <Upload size={15} aria-hidden="true" />
+              Upload App / Edit Profile
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-accent btn-sm"

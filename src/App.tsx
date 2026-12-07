@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Award, Search, UserCheck } from 'lucide-react';
+import { Award, MessageSquareText, Search, Upload, UserCheck } from 'lucide-react';
 import {
   AuthSetupError,
   clearCachedDriveToken,
@@ -44,6 +44,7 @@ import {
   buildCatalogSlug,
   createBlankStudentProfile,
   getScholarshipPermalink,
+  isStudentProfileSparse,
   mergeDiscoveredScholarships,
   rankScholarships,
 } from './services/rankingEngine';
@@ -79,6 +80,7 @@ import { ScoreGuideDialog, type ScoreGuideTarget } from './components/ScoreGuide
 import { ShareResultsDialog } from './components/ShareResultsDialog';
 import { SharedListView } from './components/SharedListView';
 import { SharedScholarshipView } from './components/SharedScholarshipView';
+import { StudentInterviewWizard } from './components/StudentInterviewWizard';
 import { StudentProfileForm } from './components/StudentProfileForm';
 
 type WorkspaceTab = 'scholarships' | 'profile';
@@ -141,6 +143,10 @@ export function App() {
   const [catalogCache, setCatalogCache] = useState<CatalogScholarship[]>([]);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('scholarships');
+  const [interviewLaunch, setInterviewLaunch] = useState<{
+    key: number;
+    skipUploadStep: boolean;
+  } | null>(null);
   const [viewMode, setViewMode] = useState<DashboardView>('table');
   const [prefsDialogOpen, setPrefsDialogOpen] = useState(false);
   const [setupGuideOpen, setSetupGuideOpen] = useState(false);
@@ -454,28 +460,62 @@ export function App() {
     setCreateStudentOpen(true);
   };
 
+  const openInterviewWizard = (skipUploadStep = false) => {
+    setInterviewLaunch((prev) => ({
+      key: (prev?.key ?? 0) + 1,
+      skipUploadStep,
+    }));
+    setActiveTab('profile');
+  };
+
   const handleCreateStudentSubmit = async (input: {
     displayName: string;
     educationLevel: string;
     graduationYear: number;
+    parsedPreview?: ParsedApplicationPreview;
   }) => {
     if (!user) return;
-    const next: StudentProfile = {
+    const base: StudentProfile = {
       ...createBlankStudentProfile(generateStudentId(), input.displayName),
       educationLevel: input.educationLevel,
       graduationYear: input.graduationYear,
     };
+    const next: StudentProfile = input.parsedPreview
+      ? {
+          ...applyParsedApplicationToProfile(
+            base,
+            input.parsedPreview,
+            'overwrite',
+          ),
+          displayName: input.displayName,
+          educationLevel: input.educationLevel,
+          graduationYear: input.graduationYear,
+        }
+      : base;
     await saveStudentProfile(user.uid, next);
     setActiveStudentId(next.id);
     setCreateStudentOpen(false);
-    setActiveTab('profile');
+    const hasCoreProfile = Boolean(
+      input.parsedPreview &&
+        next.intendedMajors.length > 0 &&
+        next.activitiesAndLeadership.length > 0,
+    );
+    if (hasCoreProfile) {
+      setActiveTab('scholarships');
+    } else {
+      openInterviewWizard(Boolean(input.parsedPreview));
+    }
     void saveUserPreferences(user.uid, {
       ...preferences,
       selectedStudentId: next.id,
     });
     setToast({
       tone: 'success',
-      text: `Created profile "${next.displayName}". Upload a college application or enter details below.`,
+      text: hasCoreProfile
+        ? `Created "${next.displayName}" from your uploaded college application! Run Match Saved Database or AI Web Search below.`
+        : input.parsedPreview
+          ? `Created "${next.displayName}" with details from your upload! Finish the remaining questions in the 2-Minute Interview below.`
+          : `Created profile "${next.displayName}". Upload a file (optional) or skip straight into the 2-Minute Student Interview below!`,
     });
   };
 
@@ -488,13 +528,23 @@ export function App() {
   const handleApplyParsedApplication = (
     preview: ParsedApplicationPreview,
     mode: ProfileMergeMode,
+    options?: { goToSearch?: boolean; startInterview?: boolean },
   ) => {
     if (!user || !activeStudent || !isOwnerOfActiveStudent) return;
     const merged = applyParsedApplicationToProfile(activeStudent, preview, mode);
     void saveStudentProfile(user.uid, merged);
+    if (options?.goToSearch) {
+      setActiveTab('scholarships');
+    } else if (options?.startInterview) {
+      openInterviewWizard(true);
+    }
     setToast({
       tone: 'success',
-      text: 'College application details applied and saved! Review any fields below or match scholarships.',
+      text: options?.goToSearch
+        ? 'College application details saved! Run Match Saved Database or AI Web Search below.'
+        : options?.startInterview
+          ? 'Uploaded details saved! Finish any remaining gaps in the 2-Minute Student Interview below.'
+          : 'College application details applied and saved! Review any fields below or match scholarships.',
     });
   };
 
@@ -1104,6 +1154,35 @@ export function App() {
         {activeStudent &&
           (activeTab === 'scholarships' || !isOwnerOfActiveStudent) && (
             <>
+              {isOwnerOfActiveStudent && isStudentProfileSparse(activeStudent) && (
+                <div className="banner banner-info" role="status">
+                  <span>
+                    <strong>Ready to personalize matches for {activeStudent.displayName}?</strong>{' '}
+                    Upload a Common App PDF or High School Transcript (optional),
+                    or answer 5 quick questions in the{' '}
+                    <strong>2-Minute Student Interview</strong>.
+                  </span>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => openInterviewWizard(false)}
+                    >
+                      <MessageSquareText size={15} aria-hidden="true" />
+                      Start 2-Min Student Interview
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setActiveTab('profile')}
+                    >
+                      <Upload size={15} aria-hidden="true" />
+                      Import Common App PDF
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <AgentSearchPanel
                 studentName={activeStudent.displayName}
                 catalogCount={catalogCache.length}
@@ -1119,6 +1198,16 @@ export function App() {
                 onRunDiscovery={handleRunDiscovery}
                 onResearchSingle={handleResearchSingle}
                 onOpenSetupGuide={() => setSetupGuideOpen(true)}
+                onOpenUploadProfile={
+                  isOwnerOfActiveStudent
+                    ? () => setActiveTab('profile')
+                    : undefined
+                }
+                onStartInterview={
+                  isOwnerOfActiveStudent
+                    ? () => openInterviewWizard(false)
+                    : undefined
+                }
               />
 
               <ScholarshipRankingView
@@ -1143,8 +1232,28 @@ export function App() {
 
         {activeStudent && isOwnerOfActiveStudent && activeTab === 'profile' && (
           <>
+            <StudentInterviewWizard
+              student={activeStudent}
+              preferredModel={preferences.preferredModel}
+              launchRequest={interviewLaunch}
+              onComplete={async (updated, { goToSearch }) => {
+                await handleSaveProfile(updated);
+                if (goToSearch) {
+                  setActiveTab('scholarships');
+                }
+                setToast({
+                  tone: 'success',
+                  text: goToSearch
+                    ? '2-Minute Student Interview saved! Run Match Saved Database or AI Web Search below.'
+                    : 'Student interview answers saved to your profile.',
+                });
+              }}
+              onSetupError={() => setSetupGuideOpen(true)}
+            />
+
             <ApplicationUploadCard
               preferredModel={preferences.preferredModel}
+              isProfileSparse={isStudentProfileSparse(activeStudent)}
               onApplyPreview={handleApplyParsedApplication}
               onSetupError={() => setSetupGuideOpen(true)}
             />
@@ -1174,6 +1283,7 @@ export function App() {
       <CreateStudentDialog
         open={createStudentOpen}
         canCancel={students.length > 0}
+        preferredModel={preferences.preferredModel}
         onClose={() => setCreateStudentOpen(false)}
         onCreate={handleCreateStudentSubmit}
       />
